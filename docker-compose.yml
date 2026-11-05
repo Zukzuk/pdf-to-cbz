@@ -4,6 +4,7 @@ services:
   converter:
     build: .
     image: pdf-converter
+    container_name: pdf-to-cbz
     command: node dist/convertFolderOfPdfs.js /inPdfs /outCbz
     volumes:
       - ${PDF_IN:?Set PDF_IN in .env (see .env.example)}:/inPdfs:ro

@@ -96,8 +96,20 @@ async function convertPdfToCbz(pdfFilePath: string, baseOutputDir: string): Prom
     height: MIN_HEIGHT
   });
 
-  await convertPages(convert, sourcePages);
-  console.log(`  → Converted ${sourcePages.length} pages.`);
+  // Where pdf2pic writes a page (its own naming: <saveFilename>.<page>.<format>)
+  const pagePath = (page: number) => path.join(outputSubfolder, `${pdfName}.${page}.jpg`);
+
+  const skipped = await convertPages(convert, sourcePages, pagePath);
+  const converted = sourcePages.length - skipped.length;
+  if (converted === 0) {
+    fs.rmSync(outputSubfolder, { recursive: true, force: true });
+    throw new Error(`All ${sourcePages.length} pages failed; no CBZ created`);
+  }
+  if (skipped.length > 0) {
+    console.warn(`  ⚠ Converted ${converted}/${sourcePages.length} pages; skipped: ${skipped.join(", ")}`);
+  } else {
+    console.log(`  → Converted ${converted} pages.`);
+  }
 
   // Create .cbz file named after the PDF
   const cbzFileName = `${pdfName}.cbz`;
@@ -146,48 +158,78 @@ function imageSize(imagePath: string): Promise<{ width: number; height: number }
 }
 
 /**
- * Converts each page (CONCURRENCY at a time), verifies its aspect ratio against the
- * source page, and logs it the moment it finishes.
+ * Worst-case relative aspect-ratio error caused purely by whole-pixel rounding.
+ * Every size along the way is an integer: the source size (72 dpi), the render at DENSITY,
+ * and the final resize — each side can be off by up to half a pixel at each stage.
+ * Negligible on normal pages (~0.5%), but large on very thin ones: a 30x840 spine strip
+ * renders 62.5px wide, gets rounded to 63, and its ratio shifts ~0.8% with nothing wrong.
  */
-async function convertPages(convert: Convert, sourcePages: PdfPage[]): Promise<void> {
+function roundingSlack(src: PdfPage, out: { width: number; height: number }): number {
+  const sourceAndRender = (0.5 / src.width + 0.5 / src.height) * (1 + 72 / DENSITY);
+  const final = 0.5 / out.width + 0.5 / out.height;
+  return sourceAndRender + final;
+}
+
+/**
+ * Converts each page (CONCURRENCY at a time), verifies its aspect ratio against the
+ * source page, and logs it the moment it finishes. A page that fails (conversion error
+ * or wrong aspect ratio) is logged, its output file removed, and skipped.
+ * Returns the numbers of the skipped pages, in page order.
+ */
+async function convertPages(
+  convert: Convert,
+  sourcePages: PdfPage[],
+  pagePath: (page: number) => string
+): Promise<number[]> {
   const total = sourcePages.length;
   const started = Date.now();
+  const skipped: number[] = [];
   let done = 0;
   let next = 0;
+
+  async function convertPage(src: PdfPage): Promise<{ width: number; height: number }> {
+    const res = await convert(src.page);
+    if (!res.path) throw new Error("pdf2pic did not report an output path");
+    const out = await imageSize(res.path);
+
+    const srcRatio = src.width / src.height;
+    const outRatio = out.width / out.height;
+    const error = Math.abs(outRatio - srcRatio) / srcRatio;
+    if (error > ASPECT_TOLERANCE + roundingSlack(src, out)) {
+      throw new Error(
+        `aspect ratio changed: source ${src.width}x${src.height} ` +
+        `(${srcRatio.toFixed(4)}) -> output ${out.width}x${out.height} (${outRatio.toFixed(4)})`
+      );
+    }
+    return out;
+  }
 
   async function worker(): Promise<void> {
     while (next < total) {
       const src = sourcePages[next++];
-      const res = await convert(src.page);
-      if (!res.path) throw new Error(`Page ${src.page}: pdf2pic did not report an output path`);
-      const out = await imageSize(res.path);
-
-      const srcRatio = src.width / src.height;
-      const outRatio = out.width / out.height;
-      const error = Math.abs(outRatio - srcRatio) / srcRatio;
-      if (error > ASPECT_TOLERANCE) {
-        throw new Error(
-          `Page ${src.page} aspect ratio changed: source ${src.width}x${src.height} ` +
-          `(${srcRatio.toFixed(4)}) -> output ${out.width}x${out.height} (${outRatio.toFixed(4)})`
+      try {
+        const out = await convertPage(src);
+        done++;
+        const secs = ((Date.now() - started) / 1000).toFixed(1);
+        console.log(
+          `  → Page ${src.page}/${total} done (${done}/${total} complete, ${secs}s) ` +
+          `${src.width}x${src.height} -> ${out.width}x${out.height}`
+        );
+      } catch (err) {
+        done++;
+        skipped.push(src.page);
+        // Don't let a partial or stretched image end up in the CBZ
+        fs.rmSync(pagePath(src.page), { force: true });
+        console.warn(
+          `  ⚠ Page ${src.page}/${total} SKIPPED (${done}/${total} complete): ` +
+          (err instanceof Error ? err.message : String(err))
         );
       }
-
-      done++;
-      const secs = ((Date.now() - started) / 1000).toFixed(1);
-      console.log(
-        `  → Page ${src.page}/${total} done (${done}/${total} complete, ${secs}s) ` +
-        `${src.width}x${src.height} -> ${out.width}x${out.height}`
-      );
     }
   }
 
-  // If any worker throws, Promise.all rejects and the PDF is reported as failed;
-  // `next = total` stops the remaining workers from starting more pages.
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, total) }, () =>
-      worker().catch(err => { next = total; throw err; })
-    )
-  );
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, worker));
+  return skipped.sort((a, b) => a - b);
 }
 
 /**

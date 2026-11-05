@@ -13,7 +13,7 @@ Copy `.env.example` to `.env` (gitignored) and set your folders:
 Then:
 
 ```
-docker compose run --rm converter
+docker compose run --build --rm converter
 ```
 
 Values in your shell override `.env` for a single run (PowerShell):
@@ -38,7 +38,10 @@ and the subfolder is removed.
 
 - **Aspect ratio is preserved.** Pages are scaled proportionally so both sides are at least 1200x1600, never
   stretched. Every output image is checked against its source page; if the ratio is off by more than 0.5%
-  the PDF fails and no CBZ is written.
+  (plus allowance for whole-pixel rounding, which matters on very thin pages like spines) that page is skipped.
+- **Bad pages are skipped, not fatal.** A page that fails to convert (or fails the ratio check) is logged
+  (`Page 7/120 SKIPPED ...`), left out of the CBZ, and the rest of the PDF carries on. The per-PDF summary
+  lists the skipped page numbers. Only if every page fails is no CBZ written.
 - **Live progress.** Each page is logged as it finishes (`Page 5/6 done ...`). Four pages run at once, so they
   can finish out of order; the `done/total` counter is the reliable progress number.
 
