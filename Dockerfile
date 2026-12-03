@@ -1,8 +1,8 @@
 # Use the official Node.js LTS image
-FROM node:22
+FROM node:22-slim
 
-# Install GraphicsMagick or ImageMagick
-RUN apt-get update && apt-get install -y graphicsmagick && rm -rf /var/lib/apt/lists/*
+# Poppler: pdfinfo reads page sizes, pdftoppm renders pages to JPEG
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils && rm -rf /var/lib/apt/lists/*
 
 # Create an app directory inside the container
 WORKDIR /usr/src/app
@@ -11,7 +11,7 @@ WORKDIR /usr/src/app
 COPY package*.json ./
 
 # Install dependencies
-RUN npm install
+RUN npm ci
 
 # Copy the rest of your code and compile the TypeScript to dist/
 COPY . .

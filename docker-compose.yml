@@ -6,7 +6,9 @@ services:
     image: pdf-converter
     container_name: pdf-to-cbz
     command: node dist/convertFolderOfPdfs.js /inPdfs /outCbz
+    environment:
+      # Optional: number of pages rendered at once (default: one per CPU)
+      CONCURRENCY: ${CONCURRENCY:-}
     volumes:
       - ${PDF_IN:?Set PDF_IN in .env (see .env.example)}:/inPdfs:ro
       - ${CBZ_OUT:?Set CBZ_OUT in .env (see .env.example)}:/outCbz
-      - ${HOST_TMP:?Set HOST_TMP in .env (see .env.example)}:/tmp
